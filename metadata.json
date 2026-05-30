@@ -1,0 +1,6 @@
+{
+  "name": "Codebase Diagram & ERD Editor",
+  "description": "Interactive codebase visualizer and ERD analyzer. Real-time architecture maps, custom diagram editor, AI-assisted schema generator, unit test builder, diagnostic alert simulators, and code exporter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
