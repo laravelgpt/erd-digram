@@ -15,6 +15,8 @@ import {
   Sparkles,
   RefreshCw,
   Plus,
+  Globe,
+  UploadCloud,
   Share2,
   Github,
   Award,
@@ -40,7 +42,9 @@ import {
   Sun,
   Palette,
   LayoutGrid,
-  Box
+  Box,
+  Settings,
+  Server
 } from 'lucide-react';
 import { NodeData, EdgeData, DiagnosticAlert, ThemeType } from './types';
 import { PRESETS } from './presets';
@@ -309,6 +313,165 @@ export default function App() {
   const [nodes, setNodes] = useState<NodeData[]>([]);
   const [edges, setEdges] = useState<EdgeData[]>([]);
   const [selectedNode, setSelectedNode] = useState<NodeData | null>(null);
+
+  // States for database upload and url fetch inside load preset dropdown
+  const [dropdownTab, setDropdownTab] = useState<'presets' | 'import'>('presets');
+  const [importUrl, setImportUrl] = useState('');
+  const [isFetchingUrl, setIsFetchingUrl] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{ success: boolean; msg: string } | null>(null);
+
+  // Collapsible sidebar states for diagram workbench
+  const [sidebarExpanded, setSidebarExpanded] = useState(true);
+  const [sidebarActiveTab, setSidebarActiveTab] = useState<'presets' | 'tables' | 'props'>('presets');
+
+  // Triggered to update properties or schema columns of a component/node
+  const handleUpdateNode = (nodeId: string, updatedFields: Partial<NodeData>) => {
+    const updatedNodes = nodes.map(n => {
+      if (n.id === nodeId) {
+        return { ...n, ...updatedFields };
+      }
+      return n;
+    });
+    setNodes(updatedNodes);
+    const generatedCode = compileDiagramToCode(updatedNodes, edges);
+    setDiagramCode(generatedCode);
+    setParsingError(null);
+    
+    // Seamlessly update references in state
+    if (selectedNode && selectedNode.id === nodeId) {
+      setSelectedNode({ ...selectedNode, ...updatedFields });
+    }
+  };
+
+  // Clone selected node and its properties with a unique ID and small position offset
+  const handleCloneNode = (nodeToClone: NodeData) => {
+    const baseId = nodeToClone.id.replace(/_copy_\d+/g, '').replace(/_clone_\d+/g, '');
+    const newId = `${baseId}_copy_${Math.floor(Math.random() * 1000)}`;
+    
+    let newLabel = nodeToClone.label;
+    if (!newLabel.endsWith('(Copy)')) {
+      newLabel = `${newLabel} (Copy)`;
+    }
+    
+    const newX = (nodeToClone.x || 0) + 40;
+    const newY = (nodeToClone.y || 0) + 40;
+    
+    const clonedNode: NodeData = {
+      ...nodeToClone,
+      id: newId,
+      label: newLabel,
+      x: newX,
+      y: newY,
+      columns: nodeToClone.columns ? nodeToClone.columns.map(col => ({ ...col })) : undefined,
+    };
+    
+    const updatedNodes = [...nodes, clonedNode];
+    setNodes(updatedNodes);
+    
+    const generatedCode = compileDiagramToCode(updatedNodes, edges);
+    setDiagramCode(generatedCode);
+    setParsingError(null);
+    
+    setSelectedNode(clonedNode);
+  };
+
+  // Automatically focus the sidebar properties tab when a table or node is selected in the diagram
+  const isFirstSelectionRef = useRef(true);
+  useEffect(() => {
+    if (selectedNode) {
+      if (isFirstSelectionRef.current) {
+        // Skip switching tabs on initial automatic code mapping on startup
+        isFirstSelectionRef.current = false;
+        return;
+      }
+      setSidebarExpanded(true);
+      setSidebarActiveTab('props');
+    }
+  }, [selectedNode]);
+
+  const handleFileImport = async (file: File) => {
+    try {
+      setImportFeedback(null);
+      const text = await file.text();
+      const nameLower = file.name.toLowerCase();
+      
+      if (nameLower.endsWith('.json')) {
+        const parsed = JSON.parse(text);
+        if (parsed.nodes && Array.isArray(parsed.nodes)) {
+          syncVisualState(parsed.nodes, parsed.edges || []);
+          setImportFeedback({ success: true, msg: `Imported JSON Diagram: ${file.name}` });
+        } else {
+          setImportFeedback({ success: false, msg: 'Invalid JSON: missing nodes block.' });
+        }
+      } else if (nameLower.endsWith('.sql')) {
+        setImportFeedback({ success: true, msg: 'Decoding SQL lines with schema analyzer...' });
+        handleSchemaImport(text, 'sql');
+      } else if (text.trim().startsWith('{')) {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed.nodes) {
+            syncVisualState(parsed.nodes, parsed.edges || []);
+            setImportFeedback({ success: true, msg: 'Imported architectural JSON!' });
+            return;
+          }
+        } catch (e) {}
+        handleSchemaImport(text, 'sql');
+      } else {
+        const isMermaid = text.includes('graph ') || text.includes('flowchart ') || text.includes('subgraph ') || text.includes('sequenceDiagram ');
+        if (isMermaid) {
+          handleCodeEditorChange(text);
+          setImportFeedback({ success: true, msg: `Imported Mermaid File: ${file.name}` });
+        } else {
+          setImportFeedback({ success: true, msg: 'Decoding schema text via AI mapper...' });
+          handleSchemaImport(text, 'sql');
+        }
+      }
+    } catch (err: any) {
+      setImportFeedback({ success: false, msg: `Upload failed: ${err.message}` });
+    }
+  };
+
+  const handleUrlImport = async () => {
+    if (!importUrl.trim()) return;
+    setIsFetchingUrl(true);
+    setImportFeedback(null);
+    try {
+      const url = importUrl.trim();
+      const response = await fetch(`/api/proxy-fetch?url=${encodeURIComponent(url)}`);
+      if (!response.ok) {
+        throw new Error(`Proxy error code ${response.status}`);
+      }
+      const data = await response.json();
+      const content = data.text || '';
+      
+      const isSql = url.endsWith('.sql') || content.toLowerCase().includes('create table');
+      const isJson = url.endsWith('.json') || content.trim().startsWith('{');
+      const isMermaid = content.includes('graph ') || content.includes('flowchart ') || content.includes('subgraph ') || content.includes('sequenceDiagram ');
+      
+      if (isJson) {
+        try {
+          const parsed = JSON.parse(content);
+          if (parsed.nodes) {
+            syncVisualState(parsed.nodes, parsed.edges || []);
+            setImportFeedback({ success: true, msg: 'Parsed diagram JSON successfully!' });
+            return;
+          }
+        } catch (e) {}
+        handleSchemaImport(content, 'sql');
+      } else if (isMermaid) {
+        handleCodeEditorChange(content);
+        setImportFeedback({ success: true, msg: 'Mermaid code synchronized from URL!' });
+      } else {
+        handleSchemaImport(content, 'sql');
+        setImportFeedback({ success: true, msg: 'Retrieved SQL schema; parsing via AI...' });
+      }
+    } catch (err: any) {
+      console.error(err);
+      setImportFeedback({ success: false, msg: `CORS or URL Retrieval failed.` });
+    } finally {
+      setIsFetchingUrl(false);
+    }
+  };
 
   // Diagnostic parameters state
   const [diagnosticAlerts, setDiagnosticAlerts] = useState<DiagnosticAlert[]>([]);
@@ -1096,7 +1259,7 @@ export default function App() {
                           title="Load preset architecture template"
                         >
                           <Layers className="w-3.5 h-3.5 text-rose-500" />
-                          <span>Load Preset Template</span>
+                          <span>Load / Import Diagrams</span>
                           <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${presetDropdownOpen ? 'rotate-180' : ''}`} />
                         </button>
 
@@ -1105,32 +1268,141 @@ export default function App() {
                             {/* Overlay backdrop to catch click outside and close dropdown */}
                             <div 
                               className="fixed inset-0 z-40 bg-transparent cursor-default" 
-                              onClick={() => setPresetDropdownOpen(false)} 
+                              onClick={() => {
+                                setPresetDropdownOpen(false);
+                                setImportFeedback(null);
+                              }} 
                             />
-                            <div className="absolute right-0 mt-2 w-72 bg-[#0c0e16] border border-slate-800 rounded-xl shadow-2xl p-1.5 z-50 animate-fadeIn max-h-[360px] overflow-y-auto content-scrollbar text-left font-sans">
-                              {PRESET_METADATA.map((p) => {
-                                const PresetIcon = p.icon;
-                                return (
-                                  <button
-                                    key={p.id}
-                                    onClick={() => {
-                                      loadPresetTemplate(p.id);
-                                      setPresetDropdownOpen(false);
-                                    }}
-                                    className="w-full text-left p-2 rounded-lg hover:bg-slate-900 transition-colors flex items-start gap-2.5 transition-all text-slate-350 hover:text-white cursor-pointer"
-                                  >
-                                    <div className="p-1 rounded-md bg-slate-950 border border-slate-800/80 mt-0.5 shrink-0">
-                                      <PresetIcon className={`w-3.5 h-3.5 ${p.accent}`} />
-                                    </div>
-                                    <div className="flex-grow min-w-0">
-                                      <div className="text-[11px] font-bold leading-normal truncate">{p.label}</div>
-                                      <div className="text-[10px] text-slate-500 leading-normal mt-0.5 font-medium line-clamp-2">
-                                        {p.desc}
+                            <div className="absolute right-0 mt-2 w-80 bg-[#0c0e16]/95 border border-slate-800 rounded-xl shadow-2xl p-2.5 z-50 animate-fadeIn max-h-[420px] overflow-y-auto content-scrollbar text-left font-sans backdrop-blur-md">
+                              {/* Tabs Header */}
+                              <div className="flex border-b border-slate-800/80 mb-2.5 p-0.5 bg-slate-950/60 rounded-lg">
+                                <button
+                                  onClick={() => { setDropdownTab('presets'); setImportFeedback(null); }}
+                                  className={`flex-1 text-center py-1 rounded-md text-[10.5px] font-bold cursor-pointer transition-all ${
+                                    dropdownTab === 'presets'
+                                      ? 'bg-rose-550 bg-rose-600 text-white shadow shadow-rose-500/10'
+                                      : 'text-slate-400 hover:text-slate-200'
+                                  }`}
+                                >
+                                  Presets
+                                </button>
+                                <button
+                                  onClick={() => { setDropdownTab('import'); setImportFeedback(null); }}
+                                  className={`flex-1 text-center py-1 rounded-md text-[10.5px] font-bold cursor-pointer transition-all ${
+                                    dropdownTab === 'import'
+                                      ? 'bg-rose-550 bg-rose-600 text-white shadow shadow-rose-500/10'
+                                      : 'text-slate-400 hover:text-slate-200'
+                                  }`}
+                                >
+                                  Import DB / URL
+                                </button>
+                              </div>
+
+                              {dropdownTab === 'presets' ? (
+                                <div className="space-y-1">
+                                  {PRESET_METADATA.map((p) => {
+                                    const PresetIcon = p.icon;
+                                    return (
+                                      <button
+                                        key={p.id}
+                                        onClick={() => {
+                                          loadPresetTemplate(p.id);
+                                          setPresetDropdownOpen(false);
+                                        }}
+                                        className="w-full text-left p-2 rounded-lg hover:bg-slate-900 transition-colors flex items-start gap-2.5 transition-all text-slate-350 hover:text-white cursor-pointer"
+                                      >
+                                        <div className="p-1 rounded-md bg-slate-950 border border-slate-800/80 mt-0.5 shrink-0">
+                                          <PresetIcon className={`w-3.5 h-3.5 ${p.accent}`} />
+                                        </div>
+                                        <div className="flex-grow min-w-0">
+                                          <div className="text-[11px] font-bold leading-normal truncate">{p.label}</div>
+                                          <div className="text-[10px] text-slate-500 leading-normal mt-0.5 font-medium line-clamp-2">
+                                            {p.desc}
+                                          </div>
+                                        </div>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <div className="space-y-3 p-1 font-sans text-xs [color-scheme:dark]">
+                                  {/* Section 1: Local File upload */}
+                                  <div>
+                                    <span className="text-[10px] font-bold text-slate-450 font-mono block uppercase mb-1">Local database DDL or graph file</span>
+                                    <label className="border border-dashed border-slate-800 hover:border-violet-500/50 bg-slate-950/80 hover:bg-slate-950 rounded-xl p-3 flex flex-col items-center justify-center cursor-pointer transition-all text-center gap-1.5 group select-none">
+                                      <input 
+                                        type="file" 
+                                        className="hidden" 
+                                        accept=".sql,.json,.mermaid,.mmd,.txt"
+                                        onChange={(e) => {
+                                          const file = e.target.files?.[0];
+                                          if (file) handleFileImport(file);
+                                        }}
+                                      />
+                                      <UploadCloud className="w-6 h-6 text-rose-500 group-hover:scale-110 transition-transform" />
+                                      <div>
+                                        <div className="text-[10.5px] font-bold text-slate-205 text-slate-300">Drag & Drop or click to upload</div>
+                                        <div className="text-[9px] text-slate-500 mt-0.5 leading-normal">Supports SQL DDL, JSON diagrams, or Mermaid graph scripts</div>
+                                      </div>
+                                    </label>
+                                  </div>
+
+                                  {/* Divider style line layout */}
+                                  <div className="flex items-center gap-2 py-0.5">
+                                    <div className="h-px bg-slate-800/85 flex-1" />
+                                    <span className="text-[8px] font-mono font-bold text-slate-600 uppercase tracking-widest text-center">or fetch URL code</span>
+                                    <div className="h-px bg-slate-800/85 flex-1" />
+                                  </div>
+
+                                  {/* Section 2: URL Fetch Upload */}
+                                  <div className="space-y-1.5">
+                                    <span className="text-[10px] font-bold text-slate-400 font-mono block uppercase">Fetch Schema or Code via Url</span>
+                                    <div className="relative">
+                                      <input 
+                                        type="url"
+                                        placeholder="https://raw.githubusercontent.com/..."
+                                        className="w-full bg-slate-950 border border-slate-800 rounded-lg p-1.5 pl-6 text-[10px] font-mono text-slate-200 focus:outline-none focus:border-violet-550/60 leading-normal"
+                                        value={importUrl}
+                                        onChange={(e) => setImportUrl(e.target.value)}
+                                      />
+                                      <div className="absolute left-1.5 top-2 text-slate-500">
+                                        <Globe className="w-3.5 h-3.5" />
                                       </div>
                                     </div>
-                                  </button>
-                                );
-                              })}
+                                    <button 
+                                      onClick={handleUrlImport}
+                                      disabled={isFetchingUrl || !importUrl.trim()}
+                                      className="w-full bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed hover:shadow-lg hover:shadow-rose-500/10 active:scale-[0.98] text-white font-bold text-[10px] py-1.5 rounded-lg flex items-center justify-center gap-1 cursor-pointer transition-all text-center leading-normal"
+                                    >
+                                      {isFetchingUrl ? (
+                                        <>
+                                          <div className="w-3 h-3 rounded-full border border-white border-t-transparent animate-spin mr-1" />
+                                          <span>Fetching URL Content...</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <RefreshCw className="w-3 h-3 mr-0.5 text-white animate-spin" style={{ animationDuration: '3s' }} />
+                                          <span>Fetch & Map Schema</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+
+                                  {/* Error/Success Feedbacks */}
+                                  {importFeedback && (
+                                    <div className={`p-2 rounded-lg text-[10px] font-medium leading-normal flex items-start gap-1.5 border ${
+                                      importFeedback.success 
+                                        ? 'bg-emerald-950/45 border-emerald-950/60 text-emerald-400' 
+                                        : 'bg-rose-950/45 border-rose-950/60 text-rose-450 text-rose-400'
+                                    }`}>
+                                      <span className={`${importFeedback.success ? 'text-emerald-400' : 'text-rose-400'} mt-0.5 font-bold shrink-0`}>
+                                        {importFeedback.success ? '✓' : '⚠'}
+                                      </span>
+                                      <span>{importFeedback.msg}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           </>
                         )}
@@ -1208,56 +1480,572 @@ export default function App() {
         )}
 
         {viewMode === 'diagram' && (
-          <div className="w-full h-full relative overflow-hidden flex flex-col bg-[#05070a] animate-fadeIn">
-            {/* Top floating overlay details */}
-            <div className="absolute top-4 left-4 right-4 z-20 pointer-events-none flex justify-between items-center">
-              <div className="bg-slate-900/90 backdrop-blur-md border border-slate-800 p-3 px-4 rounded-xl shadow-lg pointer-events-auto">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-xs font-black text-rose-500 font-mono tracking-tight uppercase">
-                    Diagram Board Output
-                  </h2>
-                  <div className="flex items-center gap-1 bg-emerald-500/10 border border-emerald-400/20 px-1.5 py-0.5 rounded">
-                    <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
-                    <span className="text-[8px] text-emerald-400 font-mono font-bold tracking-wider uppercase">Online</span>
+          <div className="w-full h-full relative overflow-hidden flex flex-row bg-[#05070a] animate-fadeIn">
+            
+            {/* COLLAPSIBLE SIDEBAR */}
+            <div 
+              style={{ contentVisibility: 'auto' }}
+              className={`h-full border-r border-slate-850/60 bg-[#070a14] flex flex-col transition-all duration-300 relative z-30 select-none ${
+                sidebarExpanded ? 'w-80' : 'w-14'
+              }`}
+            >
+              {/* Sidebar Header toggle */}
+              <div className="flex items-center justify-between p-3.5 border-b border-slate-900 bg-[#0a0d18] shrink-0">
+                {sidebarExpanded ? (
+                  <div className="flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-rose-500 animate-pulse" />
+                    <span className="text-xs font-black tracking-wider text-slate-150 uppercase font-sans">
+                      Diagram Sidebar
+                    </span>
+                  </div>
+                ) : (
+                  <div className="mx-auto">
+                    <Layers className="w-4.5 h-4.5 text-rose-500 animate-pulse" />
+                  </div>
+                )}
+                
+                {sidebarExpanded && (
+                  <button 
+                    onClick={() => setSidebarExpanded(false)}
+                    className="p-1 rounded bg-slate-900 hover:bg-slate-850 border border-slate-800 text-slate-400 hover:text-white transition-all cursor-pointer"
+                    title="Collapse sidebar"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Collapsed view sidebar strip */}
+              {!sidebarExpanded && (
+                <div className="flex-1 flex flex-col items-center py-4 gap-6 bg-[#070a14] shrink-0">
+                  {/* Expand toggle */}
+                  <button 
+                    onClick={() => setSidebarExpanded(true)}
+                    className="p-1.5 rounded-lg bg-[#0c1020] border border-slate-800 hover:bg-slate-800 hover:text-white transition-all text-slate-450 cursor-pointer"
+                    title="Expand sidebar"
+                  >
+                    <ChevronRight className="w-4 h-4 text-rose-500" />
+                  </button>
+                  
+                  {/* Icons of Sidebar tabs for quick expand and switch */}
+                  <div className="flex flex-col gap-4">
+                    <button 
+                      onClick={() => { setSidebarActiveTab('presets'); setSidebarExpanded(true); }}
+                      className={`p-2 rounded-xl transition-all cursor-pointer ${sidebarActiveTab === 'presets' ? 'bg-rose-600 text-white' : 'hover:bg-slate-850 text-slate-450 hover:text-slate-200'}`}
+                      title="Templates & Imports Source"
+                    >
+                      <Plus className="w-4.5 h-4.5" />
+                    </button>
+                    <button 
+                      onClick={() => { setSidebarActiveTab('tables'); setSidebarExpanded(true); }}
+                      className={`p-2 rounded-xl transition-all cursor-pointer ${sidebarActiveTab === 'tables' ? 'bg-[#3b82f6] text-white' : 'hover:bg-slate-850 text-slate-450 hover:text-slate-200'}`}
+                      title="Database Tables and Components List"
+                    >
+                      <Database className="w-4.5 h-4.5" />
+                    </button>
+                    <button 
+                      onClick={() => { setSidebarActiveTab('props'); setSidebarExpanded(true); }}
+                      className={`p-2 rounded-xl transition-all cursor-pointer ${sidebarActiveTab === 'props' ? 'bg-[#10b981] text-white' : 'hover:bg-slate-850 text-slate-450 hover:text-slate-200'}`}
+                      title="Component Properties Inspector"
+                    >
+                      <Settings className="w-4.5 h-4.5" />
+                    </button>
                   </div>
                 </div>
-                <p className="text-[9.5px] text-slate-400 mt-0.5 leading-relaxed font-mono">
-                  Real-time synchronized flowchart / ERD rendering engine.
-                </p>
+              )}
+
+              {/* Expanded Sidebar view */}
+              {sidebarExpanded && (
+                <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-[#070a12] text-slate-300">
+                  {/* Tab Selector buttons */}
+                  <div className="flex border-b border-slate-900 p-1 bg-slate-950/60 rounded-xl m-2.5 shrink-0">
+                    <button
+                      onClick={() => setSidebarActiveTab('presets')}
+                      className={`flex-1 text-center py-1.5 rounded-lg text-[10px] font-bold cursor-pointer transition-all ${
+                        sidebarActiveTab === 'presets'
+                          ? 'bg-rose-600 text-white shadow-md'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Templates File
+                    </button>
+                    <button
+                      onClick={() => setSidebarActiveTab('tables')}
+                      className={`flex-1 text-center py-1.5 rounded-lg text-[10px] font-bold cursor-pointer transition-all ${
+                        sidebarActiveTab === 'tables'
+                          ? 'bg-blue-650 bg-indigo-650 text-white shadow-md'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Tables ({nodes.filter(n => n.type === 'table').length})
+                    </button>
+                    <button
+                      onClick={() => setSidebarActiveTab('props')}
+                      className={`flex-1 text-center py-1.5 rounded-lg text-[10px] font-bold cursor-pointer transition-all ${
+                        sidebarActiveTab === 'props'
+                          ? 'bg-emerald-650 text-white shadow-[#10b981]/10 shadow-md'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Properties
+                    </button>
+                  </div>
+
+                  {/* Panel views for selected Tab inside the Sidebar */}
+                  <div className="flex-1 overflow-y-auto content-scrollbar p-3.5 space-y-4 text-left min-h-0">
+                    {/* Tab 1: Presets & Imports */}
+                    {sidebarActiveTab === 'presets' && (
+                      <div className="space-y-4">
+                        <div className="space-y-2">
+                          <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-450 font-mono block mb-2">Preset Blueprint Templates</span>
+                          <div className="space-y-1.5">
+                            {PRESET_METADATA.map((p) => {
+                              const PresetIcon = p.icon;
+                              return (
+                                <button
+                                  key={p.id}
+                                  onClick={() => loadPresetTemplate(p.id)}
+                                  className="w-full text-left p-2 rounded-xl bg-[#0c0f1c]/80 hover:bg-[#12162a] border border-slate-900 hover:border-slate-800 transition-all flex items-start gap-2.5 text-slate-300 hover:text-white cursor-pointer"
+                                >
+                                  <div className="p-1 rounded-lg bg-slate-950 border border-slate-850 mt-0.5 shrink-0">
+                                    <PresetIcon className={`w-3.5 h-3.5 ${p.accent}`} />
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="text-[10.5px] font-bold leading-normal truncate">{p.label}</div>
+                                    <div className="text-[9.5px] text-slate-500 leading-normal mt-0.5 line-clamp-2">
+                                      {p.desc}
+                                    </div>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="h-px bg-slate-900" />
+
+                        {/* File upload imports */}
+                        <div className="space-y-2">
+                          <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-450 font-mono block">JSON / SQL Importer</span>
+                          <label className="border border-dashed border-slate-800 hover:border-violet-500/50 bg-[#0c0f1c]/50 hover:bg-[#12162a] rounded-xl p-4 flex flex-col items-center justify-center cursor-pointer transition-all text-center gap-1.5 group select-none">
+                            <input 
+                              type="file" 
+                              className="hidden" 
+                              accept=".sql,.json,.mermaid,.mmd,.txt"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                if (file) handleFileImport(file);
+                              }}
+                            />
+                            <UploadCloud className="w-6 h-6 text-rose-500 group-hover:scale-110 transition-transform" />
+                            <div>
+                              <div className="text-[10.5px] font-bold text-slate-300">Drag/Drop or Click to Upload</div>
+                              <div className="text-[9px] text-slate-500 mt-0.5 leading-normal max-w-[190px] mx-auto">Supports SQL layout schemas, JSON architectures, or Mermaid scripts</div>
+                            </div>
+                          </label>
+                        </div>
+
+                        <div className="h-px bg-slate-900" />
+
+                        {/* Fetch URLs */}
+                        <div className="space-y-2">
+                          <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-450 font-mono block">Fetch Schema via URL</span>
+                          <div className="relative">
+                            <input 
+                              type="url"
+                              placeholder="https://raw.githubusercontent.com/..."
+                              className="w-full bg-[#0a0d18] border border-slate-850 rounded-lg p-1.5 pl-6 text-[10px] font-mono text-slate-200 focus:outline-none focus:border-indigo-500/50 leading-normal"
+                              value={importUrl}
+                              onChange={(e) => setImportUrl(e.target.value)}
+                            />
+                            <div className="absolute left-2 top-2 text-slate-500">
+                              <Globe className="w-3 h-3" />
+                            </div>
+                          </div>
+                          
+                          <button 
+                            onClick={handleUrlImport}
+                            disabled={isFetchingUrl || !importUrl.trim()}
+                            className="w-full bg-indigo-600 hover:bg-indigo-550 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-[10px] py-1.5 rounded-lg flex items-center justify-center gap-1 cursor-pointer transition-all uppercase tracking-wider font-mono"
+                          >
+                            {isFetchingUrl ? (
+                              <span>Fetching URL content...</span>
+                            ) : (
+                              <span>Fetch Schema Script</span>
+                            )}
+                          </button>
+                        </div>
+
+                        {importFeedback && (
+                          <div className={`p-2.5 rounded-lg text-[10px] font-medium leading-relaxed flex items-start gap-1.5 border ${
+                            importFeedback.success 
+                              ? 'bg-emerald-950/20 border-emerald-900/40 text-emerald-400' 
+                              : 'bg-rose-950/20 border-rose-900/45 text-rose-400'
+                          }`}>
+                            <span className="font-bold">{importFeedback.success ? '✓' : '⚠'}</span>
+                            <span>{importFeedback.msg}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Tab 2: Tables List / Inventory */}
+                    {sidebarActiveTab === 'tables' && (
+                      <div className="space-y-4">
+                        <div>
+                          <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-450 font-mono block mb-2">ERD SQL Table List ({nodes.filter(n => n.type === 'table').length})</span>
+                          <div className="space-y-1.5">
+                            {nodes.filter(n => n.type === 'table').length === 0 ? (
+                              <div className="p-4 rounded-xl border border-dashed border-slate-900 text-slate-600 text-center text-[10px]">
+                                No database tables in the current blueprint.
+                              </div>
+                            ) : (
+                              nodes.filter(n => n.type === 'table').map((n) => (
+                                <button
+                                  key={n.id}
+                                  onClick={() => {
+                                    setSelectedNode(n);
+                                    setSidebarActiveTab('props');
+                                  }}
+                                  className={`w-full text-left p-2 ml-0 rounded-lg border transition-all text-xs font-mono flex items-center justify-between cursor-pointer ${
+                                    selectedNode?.id === n.id
+                                      ? 'bg-indigo-950/30 border-blue-600/40 text-indigo-400 font-bold'
+                                      : 'bg-slate-950/30 border-slate-900 text-slate-300 hover:bg-[#12162a] hover:border-slate-800'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 truncate">
+                                    <Database className="w-3 h-3 text-emerald-400 shrink-0" />
+                                    <span className="truncate">{n.label}</span>
+                                  </div>
+                                  <span className="text-[8.5px] font-mono px-1 rounded bg-slate-900 text-slate-500 shrink-0">
+                                    {n.columns?.length || 0} cols
+                                  </span>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        </div>
+
+                        <div>
+                          <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-450 font-mono block mb-2 font-sans">Other System Components ({nodes.filter(n => n.type !== 'table').length})</span>
+                          <div className="space-y-1.5">
+                            {nodes.filter(n => n.type !== 'table').length === 0 ? (
+                              <div className="p-4 rounded-xl border border-dashed border-slate-900 text-slate-600 text-center text-[10px]">
+                                No other visual components available.
+                              </div>
+                            ) : (
+                              nodes.filter(n => n.type !== 'table').map((n) => (
+                                <button
+                                  key={n.id}
+                                  onClick={() => {
+                                    setSelectedNode(n);
+                                    setSidebarActiveTab('props');
+                                  }}
+                                  className={`w-full text-left p-2 rounded-lg border transition-all text-xs flex items-center justify-between cursor-pointer font-mono ${
+                                    selectedNode?.id === n.id
+                                      ? 'bg-indigo-950/30 border-indigo-500/45 text-indigo-400 font-bold'
+                                      : 'bg-slate-950/30 border-slate-900 text-slate-300 hover:bg-[#12162a] hover:border-slate-800'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-1.5 truncate">
+                                    {n.type === 'service' ? (
+                                      <Server className="w-3 h-3 text-indigo-400 shrink-0" />
+                                    ) : (
+                                      <FileCode className="w-3 h-3 text-amber-500 shrink-0" />
+                                    )}
+                                    <span className="truncate">{n.label}</span>
+                                  </div>
+                                  <span className="text-[8px] uppercase px-1 rounded bg-slate-900 text-slate-500 shrink-0">
+                                    {n.type}
+                                  </span>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tab 3: Detailed properties inspector */}
+                    {sidebarActiveTab === 'props' && (
+                      <div className="space-y-4">
+                        {!selectedNode ? (
+                          <div className="py-12 px-2.5 rounded-xl border border-dashed border-slate-900 text-slate-500 text-center text-[10.5px] flex flex-col items-center justify-center gap-2">
+                            <Settings className="w-8 h-8 text-slate-700 animate-spin" style={{ animationDuration: '8s' }} />
+                            <span>Select a schema component or click a table in the diagram to inspect its structure</span>
+                          </div>
+                        ) : (
+                          <div className="space-y-3.5 text-xs">
+                            <div className="flex justify-between items-center bg-[#0c0f1c] p-2 rounded-lg border border-slate-905">
+                              <div className="flex items-center gap-1.5 font-bold">
+                                <Database className="w-3.5 h-3.5 text-emerald-450 text-emerald-400" />
+                                <span className="font-extrabold tracking-tight text-white uppercase text-[9px] font-mono">Inspector</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  onClick={() => handleCloneNode(selectedNode)}
+                                  className="text-indigo-400 hover:text-white bg-indigo-950/20 hover:bg-slate-900 px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold cursor-pointer transition-all border border-indigo-900/30"
+                                  title="Duplicate diagram node with all properties"
+                                >
+                                  Clone
+                                </button>
+                                <button 
+                                  onClick={() => {
+                                    if (confirm(`Remove component "${selectedNode.label}"?`)) {
+                                      setNodes(nodes.filter(nd => nd.id !== selectedNode.id));
+                                      setEdges(edges.filter(ed => ed.source !== selectedNode.id && ed.target !== selectedNode.id));
+                                      setSelectedNode(null);
+                                    }
+                                  }}
+                                  className="text-rose-500 hover:text-rose-450 hover:bg-slate-900 px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold cursor-pointer transition-colors border border-rose-950/30"
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Property Fields */}
+                            <div className="space-y-3">
+                              {/* Label */}
+                              <div className="space-y-1">
+                                <label className="text-[9px] uppercase font-bold tracking-wider text-slate-500 font-mono block">Component Name</label>
+                                <input 
+                                  value={selectedNode.label}
+                                  onChange={(e) => handleUpdateNode(selectedNode.id, { label: e.target.value })}
+                                  placeholder="e.g. users Table"
+                                  className="w-full bg-slate-950 border border-slate-900 rounded-lg p-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-500/50"
+                                />
+                              </div>
+
+                              {/* Type */}
+                              <div className="space-y-1">
+                                <label className="text-[9px] uppercase font-bold tracking-wider text-slate-500 font-mono block">Architectural Category</label>
+                                <select 
+                                  value={selectedNode.type}
+                                  onChange={(e) => handleUpdateNode(selectedNode.id, { type: e.target.value as any })}
+                                  className="w-full bg-[#0a0d18] border border-slate-900 rounded-lg p-1.5 text-xs text-slate-300 focus:outline-none focus:border-indigo-500/50"
+                                >
+                                  <option value="table">DB Schema Table</option>
+                                  <option value="service">Microservice / Backend Agent</option>
+                                  <option value="file">File / Client Component</option>
+                                  <option value="interface">Public Gateway API</option>
+                                </select>
+                              </div>
+
+                              {/* Tech Stack */}
+                              <div className="space-y-1">
+                                <label className="text-[9px] uppercase font-bold tracking-wider text-slate-500 font-mono block">Platform / Stack</label>
+                                <input 
+                                  value={selectedNode.techStack || ''}
+                                  onChange={(e) => handleUpdateNode(selectedNode.id, { techStack: e.target.value })}
+                                  placeholder="e.g. Postgres / Docker"
+                                  className="w-full bg-slate-950 border border-slate-900 rounded-lg p-1.5 text-xs text-slate-300 focus:outline-none focus:border-indigo-500/50"
+                                />
+                              </div>
+
+                              {/* Alert Status */}
+                              <div className="space-y-1">
+                                <label className="text-[9px] uppercase font-bold tracking-wider text-slate-500 font-mono block">SLA Operational Health</label>
+                                <select 
+                                  value={selectedNode.status || 'ok'}
+                                  onChange={(e) => handleUpdateNode(selectedNode.id, { status: e.target.value as any })}
+                                  className="w-full bg-[#0a0d18] border border-slate-900 rounded-lg p-1.5 text-xs text-slate-300 focus:outline-none focus:border-indigo-500/50"
+                                >
+                                  <option value="ok">🟢 Active (Normal Online)</option>
+                                  <option value="warning">🟡 Degraded Mode (Lagging SLA)</option>
+                                  <option value="error">🔴 critical (Anomalous Error)</option>
+                                </select>
+                              </div>
+
+                              {/* Description */}
+                              <div className="space-y-1">
+                                <label className="text-[9px] uppercase font-bold tracking-wider text-slate-500 font-mono block">Description</label>
+                                <textarea 
+                                  value={selectedNode.description || ''}
+                                  onChange={(e) => handleUpdateNode(selectedNode.id, { description: e.target.value })}
+                                  placeholder="Describe the role of this node"
+                                  className="w-full bg-slate-950 border border-slate-900 rounded-lg p-1.5 text-[11px] text-slate-300 focus:outline-none focus:border-indigo-500/50 h-14 resize-none"
+                                />
+                              </div>
+
+                              {/* TABLE COLUMN MANAGEMENT */}
+                              {selectedNode.type === 'table' && (
+                                <div className="space-y-2 pt-2 border-t border-slate-900">
+                                  <div className="flex justify-between items-center">
+                                    <span className="text-[9px] uppercase font-bold tracking-wider text-slate-500 font-mono">Columns ({selectedNode.columns?.length || 0})</span>
+                                    <button
+                                      onClick={() => {
+                                        const currentCols = selectedNode.columns || [];
+                                        const newCol = {
+                                          name: `col_${currentCols.length + 1}`,
+                                          type: 'varchar',
+                                          isPrimaryKey: false,
+                                          isForeignKey: false,
+                                        };
+                                        handleUpdateNode(selectedNode.id, { columns: [...currentCols, newCol] });
+                                      }}
+                                      className="text-indigo-405 hover:text-white text-[9.5px] font-bold cursor-pointer hover:underline"
+                                    >
+                                      + Add Field
+                                    </button>
+                                  </div>
+
+                                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                                    {(!selectedNode.columns || selectedNode.columns.length === 0) ? (
+                                      <div className="p-3 text-center border border-dashed border-slate-900 text-slate-550 text-[10px] rounded-lg">
+                                        No columns defined.
+                                      </div>
+                                    ) : (
+                                      selectedNode.columns.map((col, cIdx) => (
+                                        <div key={cIdx} className="bg-slate-950 border border-slate-900 p-2 rounded-lg space-y-1 relative">
+                                          <button
+                                            onClick={() => {
+                                              const newCols = (selectedNode.columns || []).filter((_, i) => i !== cIdx);
+                                              handleUpdateNode(selectedNode.id, { columns: newCols });
+                                            }}
+                                            className="absolute right-1.5 top-1 text-[10px] text-slate-500 hover:text-rose-500 cursor-pointer"
+                                            title="Delete Column"
+                                          >
+                                            ✕
+                                          </button>
+
+                                          <div className="grid grid-cols-2 gap-1 px-1 pr-3">
+                                            <input 
+                                              value={col.name}
+                                              onChange={(e) => {
+                                                const updatedCols = [...(selectedNode.columns || [])];
+                                                updatedCols[cIdx] = { ...col, name: e.target.value.trim() };
+                                                handleUpdateNode(selectedNode.id, { columns: updatedCols });
+                                              }}
+                                              placeholder="Name"
+                                              className="bg-transparent border border-transparent hover:border-slate-800 text-[10px] font-mono p-0.5 rounded font-bold text-slate-200 focus:bg-[#0a0d18] focus:border-indigo-500/50 focus:outline-none"
+                                            />
+                                            <input 
+                                              value={col.type}
+                                              onChange={(e) => {
+                                                const updatedCols = [...(selectedNode.columns || [])];
+                                                updatedCols[cIdx] = { ...col, type: e.target.value.trim() };
+                                                handleUpdateNode(selectedNode.id, { columns: updatedCols });
+                                              }}
+                                              placeholder="Type"
+                                              className="bg-transparent border border-transparent hover:border-slate-800 text-[10px] font-mono p-0.5 rounded text-slate-400 focus:bg-[#0a0d18] focus:border-indigo-500/50 focus:outline-none"
+                                            />
+                                          </div>
+
+                                          <div className="flex items-center gap-3 text-[9px] text-slate-400 px-1 font-mono scale-95 origin-left">
+                                            <label className="flex items-center gap-1 cursor-pointer">
+                                              <input 
+                                                type="checkbox"
+                                                checked={col.isPrimaryKey || false}
+                                                onChange={(e) => {
+                                                  const updatedCols = [...(selectedNode.columns || [])];
+                                                  updatedCols[cIdx] = { ...col, isPrimaryKey: e.target.checked };
+                                                  handleUpdateNode(selectedNode.id, { columns: updatedCols });
+                                                }}
+                                              />
+                                              <span>PK</span>
+                                            </label>
+
+                                            <label className="flex items-center gap-1 cursor-pointer">
+                                              <input 
+                                                type="checkbox"
+                                                checked={col.isForeignKey || false}
+                                                onChange={(e) => {
+                                                  const updatedCols = [...(selectedNode.columns || [])];
+                                                  const isFk = e.target.checked;
+                                                  updatedCols[cIdx] = { 
+                                                    ...col, 
+                                                    isForeignKey: isFk,
+                                                    references: isFk ? (col.references || 'users.id') : undefined
+                                                  };
+                                                  handleUpdateNode(selectedNode.id, { columns: updatedCols });
+                                                }}
+                                              />
+                                              <span>FK</span>
+                                            </label>
+
+                                            {col.isForeignKey && (
+                                              <input 
+                                                value={col.references || ''}
+                                                onChange={(e) => {
+                                                  const updatedCols = [...(selectedNode.columns || [])];
+                                                  updatedCols[cIdx] = { ...col, references: e.target.value.trim() };
+                                                  handleUpdateNode(selectedNode.id, { columns: updatedCols });
+                                                }}
+                                                placeholder="users.id"
+                                                className="bg-slate-950 border border-slate-900 text-[8.5px] font-mono p-0.5 rounded text-indigo-400 max-w-[80px]"
+                                              />
+                                            )}
+                                          </div>
+                                        </div>
+                                      ))
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* MAIN DIAGRAM CANVAS COMPONENT AREA */}
+            <div className="flex-1 h-full relative overflow-hidden flex flex-col min-w-0">
+              {/* Top floating overlay details */}
+              <div className="absolute top-4 left-4 right-4 z-20 pointer-events-none flex justify-between gap-4 items-center">
+                <div className="bg-slate-900/90 backdrop-blur-md border border-slate-800 p-3 px-4 rounded-xl shadow-lg pointer-events-auto">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-xs font-black text-rose-500 font-mono tracking-tight uppercase">
+                      Diagram Board Output
+                    </h2>
+                    <div className="flex items-center gap-1 bg-emerald-500/10 border border-emerald-400/20 px-1.5 py-0.5 rounded">
+                      <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
+                      <span className="text-[8px] text-emerald-400 font-mono font-bold tracking-wider uppercase">Online</span>
+                    </div>
+                  </div>
+                  <p className="text-[9.5px] text-slate-400 mt-0.5 leading-relaxed font-mono">
+                    Real-time synchronized flowchart / ERD rendering engine.
+                  </p>
+                </div>
+
+                <div className="bg-slate-900/80 backdrop-blur-md border border-slate-800 p-2 px-3 rounded-lg text-[9px] text-slate-405 text-slate-450 uppercase flex items-center gap-3 pointer-events-auto">
+                  <span>Drag nodes • Network links</span>
+                  <div className="w-px h-3.5 bg-slate-805 bg-slate-800" />
+                  <button
+                    onClick={() => setViewMode('code')}
+                    className="text-[9.5px] font-bold text-indigo-400 hover:text-white flex items-center gap-1 cursor-pointer bg-slate-950/50 hover:bg-slate-950 px-2.5 py-1 rounded transition-colors uppercase border border-slate-800/65"
+                  >
+                    <Code className="w-3.5 h-3.5 text-rose-500" />
+                    <span>Go to Code Editor</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="bg-slate-900/80 backdrop-blur-md border border-slate-800 p-2 px-3 rounded-lg text-[9px] text-slate-400 font-mono uppercase flex items-center gap-3 pointer-events-auto">
-                <span>Drag nodes to lay out • Connect using Network links</span>
-                <div className="w-px h-3.5 bg-slate-800" />
-                <button
-                  onClick={() => setViewMode('code')}
-                  className="text-[9.5px] font-bold text-indigo-400 hover:text-white flex items-center gap-1 cursor-pointer bg-slate-950/50 hover:bg-slate-950 px-2.5 py-1 rounded transition-colors uppercase border border-slate-800/65"
-                >
-                  <Code className="w-3.5 h-3.5 text-rose-500" />
-                  <span>Go to Code Editor</span>
-                </button>
+              {/* Interactive diagram canvas */}
+              <div className="flex-grow w-full h-full relative z-10">
+                <DiagramCanvas 
+                  nodes={nodes}
+                  edges={edges}
+                  onNodesChange={handleVisualNodesChange}
+                  onEdgesChange={handleVisualEdgesChange}
+                  selectedNode={selectedNode}
+                  onSelectNode={setSelectedNode}
+                  theme={activeTheme}
+                  onDrawboardNavigate={(nodeId) => {
+                    const targetNode = nodes.find(n => n.id === nodeId);
+                    if (targetNode) {
+                      setSelectedNode(targetNode);
+                    }
+                    setViewMode('drawboard');
+                  }}
+                />
               </div>
             </div>
 
-            {/* Interactive diagram canvas */}
-            <div className="flex-grow w-full h-full relative z-10">
-              <DiagramCanvas 
-                nodes={nodes}
-                edges={edges}
-                onNodesChange={handleVisualNodesChange}
-                onEdgesChange={handleVisualEdgesChange}
-                selectedNode={selectedNode}
-                onSelectNode={setSelectedNode}
-                theme={activeTheme}
-                onDrawboardNavigate={(nodeId) => {
-                  const targetNode = nodes.find(n => n.id === nodeId);
-                  if (targetNode) {
-                    setSelectedNode(targetNode);
-                  }
-                  setViewMode('drawboard');
-                }}
-              />
-            </div>
           </div>
         )}
 

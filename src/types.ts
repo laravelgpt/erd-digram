@@ -29,6 +29,7 @@ export interface NodeData {
   description?: string;
   fileCount?: number; // For directory structures
   functions?: string[]; // API endpoints or functions
+  customColor?: string; // Custom style color override
 }
 
 export interface EdgeData {

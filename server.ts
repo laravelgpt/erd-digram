@@ -223,6 +223,28 @@ Output only raw parsable JSON.`;
   }
 });
 
+// Endpoint 5: Proxy fetch to bypass CORS on the client for public URLs
+app.get('/api/proxy-fetch', async (req, res) => {
+  try {
+    const { url } = req.query;
+    if (!url || typeof url !== 'string') {
+      return res.status(400).json({ error: 'URL parameter is required.' });
+    }
+    
+    console.log(`[Proxy Fetch] Fetching external content: ${url}`);
+    const fetchResponse = await fetch(url);
+    if (!fetchResponse.ok) {
+      return res.status(fetchResponse.status).json({ error: `Received status ${fetchResponse.status} from remote host.` });
+    }
+    
+    const text = await fetchResponse.text();
+    res.json({ text });
+  } catch (error: any) {
+    console.error('Proxy fetch failed:', error);
+    res.status(500).json({ error: error.message || 'Failed to download external schema.' });
+  }
+});
+
 // Vite & Static file hosting wrappers
 async function bootstrap() {
   if (process.env.NODE_ENV !== 'production') {

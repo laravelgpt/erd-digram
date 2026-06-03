@@ -34,7 +34,7 @@ interface DiagramCanvasProps {
   onDrawboardNavigate?: (nodeId: string) => void;
 }
 
-function getNodeStyles(node: NodeData, theme: ThemeType, isSelected: boolean) {
+function getRawNodeStyles(node: NodeData, theme: ThemeType, isSelected: boolean) {
   const isTable = node.type === 'table';
   const isService = node.type === 'service';
   const isFile = node.type === 'file' || node.type === 'interface';
@@ -211,6 +211,59 @@ function getNodeStyles(node: NodeData, theme: ThemeType, isSelected: boolean) {
   }
 }
 
+function getNodeStyles(node: NodeData, theme: ThemeType, isSelected: boolean) {
+  const baseStyles = getRawNodeStyles(node, theme, isSelected);
+  
+  if (node.customColor && node.customColor !== 'default') {
+    const c = node.customColor;
+    const isDark = theme === 'elegant-dark';
+    
+    // Clean existing border utility classes
+    let cardClass = baseStyles.cardClass.replace(/border-[a-z0-0_/]+/g, '');
+    let headerClass = baseStyles.headerClass.replace(/text-[a-z0-5]+/g, '');
+    let iconColor = baseStyles.iconColor;
+    
+    if (c === 'rose') {
+      cardClass += ' border-rose-500/80 ring-1 ring-rose-500/20 shadow-rose-500/5';
+      headerClass += ' text-rose-500 font-bold';
+      iconColor = 'text-rose-500';
+    } else if (c === 'emerald') {
+      cardClass += ' border-emerald-500/80 ring-1 ring-emerald-500/20 shadow-emerald-500/5';
+      headerClass += ' text-emerald-500 font-bold';
+      iconColor = 'text-emerald-500';
+    } else if (c === 'amber') {
+      cardClass += ' border-amber-500/80 ring-1 ring-amber-500/20 shadow-amber-500/5';
+      headerClass += ' text-amber-500 font-bold';
+      iconColor = 'text-amber-500';
+    } else if (c === 'indigo') {
+      cardClass += ' border-indigo-500/80 ring-1 ring-indigo-500/20 shadow-indigo-500/5';
+      headerClass += ' text-indigo-500 font-bold';
+      iconColor = 'text-indigo-500';
+    } else if (c === 'violet') {
+      cardClass += ' border-violet-500/80 ring-1 ring-violet-500/20 shadow-violet-500/5';
+      headerClass += ' text-violet-500 font-bold';
+      iconColor = 'text-violet-500';
+    } else if (c === 'sky') {
+      cardClass += ' border-sky-500/80 ring-1 ring-sky-500/20 shadow-sky-500/5';
+      headerClass += ' text-sky-500 font-bold';
+      iconColor = 'text-sky-500';
+    } else if (c === 'slate') {
+      cardClass += ' border-slate-500/80 ring-1 ring-slate-500/20';
+      headerClass += ' text-slate-400 font-bold';
+      iconColor = 'text-slate-400';
+    }
+    
+    return {
+      ...baseStyles,
+      cardClass,
+      headerClass,
+      iconColor
+    };
+  }
+  
+  return baseStyles;
+}
+
 export default function DiagramCanvas({
   nodes,
   edges,
@@ -241,9 +294,35 @@ export default function DiagramCanvas({
   const [editTech, setEditTech] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editType, setEditType] = useState<any>('file');
+  const [editStatus, setEditStatus] = useState<'ok' | 'warning' | 'error'>('ok');
+  const [editCustomColor, setEditCustomColor] = useState<string>('default');
 
   // Multi-selection for drawing hand connections
   const [linkingSourceId, setLinkingSourceId] = useState<string | null>(null);
+
+  // Auto-focus centering when a node of interest is highlighted
+  const prevSelectedNodeIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (selectedNode) {
+      if (selectedNode.id !== prevSelectedNodeIdRef.current) {
+        prevSelectedNodeIdRef.current = selectedNode.id;
+        const node = nodes.find(n => n.id === selectedNode.id);
+        if (node && canvasRef.current) {
+          const cw = canvasRef.current.clientWidth || 800;
+          const ch = canvasRef.current.clientHeight || 600;
+          const nodeWidth = node.width || (node.type === 'interface' ? 150 : 210);
+          const nodeHeight = node.height || (node.type === 'interface' ? 90 : 140);
+          const targetCenterX = node.x + nodeWidth / 2;
+          const targetCenterY = node.y + nodeHeight / 2;
+          
+          setPanX(Math.round((cw / 2) - targetCenterX * zoom));
+          setPanY(Math.round((ch / 2) - targetCenterY * zoom));
+        }
+      }
+    } else {
+      prevSelectedNodeIdRef.current = null;
+    }
+  }, [selectedNode, nodes, zoom]);
 
   // Pan canvas logic
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -393,6 +472,8 @@ export default function DiagramCanvas({
     setEditTech(node.techStack || '');
     setEditDesc(node.description || '');
     setEditType(node.type);
+    setEditStatus(node.status || 'ok');
+    setEditCustomColor(node.customColor || 'default');
   };
 
   const saveNodeEdit = () => {
@@ -403,7 +484,9 @@ export default function DiagramCanvas({
           label: editLabel,
           techStack: editTech,
           description: editDesc,
-          type: editType
+          type: editType,
+          status: editStatus,
+          customColor: editCustomColor
         };
       }
       return n;
@@ -478,7 +561,7 @@ export default function DiagramCanvas({
   return (
     <div 
       id="diagram-canvas-viewport"
-      className={`relative w-full h-[620px] overflow-hidden rounded-2xl select-none cursor-grab active:cursor-grabbing border ${canvasBgClass}`}
+      className={`relative w-full h-full overflow-hidden select-none cursor-grab active:cursor-grabbing border ${canvasBgClass}`}
       ref={canvasRef}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
@@ -684,6 +767,42 @@ export default function DiagramCanvas({
                     onChange={e => setEditDesc(e.target.value)}
                     placeholder="Short description"
                   />
+                  
+                  <div className="flex flex-col gap-1 border-t border-slate-200/80 pt-1">
+                    <span className="text-[9px] font-bold text-slate-600 uppercase tracking-wide">Component Design Styler</span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div>
+                        <label className="text-[8px] text-slate-400 font-mono block">ALERT STATUS</label>
+                        <select
+                          className="w-full border border-slate-300 p-0.5 rounded bg-white text-[10px] text-slate-600"
+                          value={editStatus}
+                          onChange={e => setEditStatus(e.target.value as any)}
+                        >
+                          <option value="ok">🟢 Normal (OK)</option>
+                          <option value="warning">🟡 Warning Glow</option>
+                          <option value="error">🔴 critical (Alert)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[8px] text-slate-400 font-mono block">COLOR OVERRIDE</label>
+                        <select
+                          className="w-full border border-slate-300 p-0.5 rounded bg-white text-[10px] text-slate-600"
+                          value={editCustomColor}
+                          onChange={e => setEditCustomColor(e.target.value)}
+                        >
+                          <option value="default">✨ Theme Standard</option>
+                          <option value="indigo">💜 Amethyst</option>
+                          <option value="violet">🔮 Violet Glow</option>
+                          <option value="sky">🐳 Deep Sea</option>
+                          <option value="emerald">💚 Emerald</option>
+                          <option value="amber">💛 Amber Coral</option>
+                          <option value="rose">❤️ Cherry Rose</option>
+                          <option value="slate">🩶 Slate Metal</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
                   <button 
                     className="bg-rose-500 hover:bg-rose-600 text-white rounded py-1 px-2 font-semibold flex items-center justify-center gap-1 mt-1 text-[11px]" 
                     onClick={() => {
